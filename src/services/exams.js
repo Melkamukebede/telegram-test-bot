@@ -22,16 +22,10 @@ function esc(value) {
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function answerButtons(attemptId, questionId, page, answer) {
+function answerButtons(attemptId, questionId, page) {
   const keyboard = new InlineKeyboard();
   for (let option = 1; option <= 4; option++) {
-    const selected = answer?.selected_option === option;
-    keyboard.text(
-      answer
-        ? `${LETTERS[option - 1]}${selected ? " ✓" : ""}`
-        : LETTERS[option - 1],
-      `exam_answer_${attemptId}_${questionId}_${option}_${page}`
-    );
+    keyboard.text(LETTERS[option - 1], `exam_answer_${attemptId}_${questionId}_${option}_${page}`);
     if (option === 2) keyboard.row();
   }
   return keyboard;
@@ -178,35 +172,13 @@ async function getPage(env, attempt, page) {
     `SELECT * FROM exam_answers WHERE attempt_id = ? AND question_id IN (${placeholders})`
   ).bind(attempt.id, ...questions.map((q) => q.id)).all();
   const answerMap = new Map((answers || []).map((a) => [a.question_id, a]));
-  const text = questions.map((q, i) =>
-    renderQuestion(q, answerMap.get(q.id), page * PAGE_SIZE + i)
-  ).join("\n\n──────────\n\n");
-  const keyboard = new InlineKeyboard();
-  questions.forEach((q, i) => {
-    const answer = answerMap.get(q.id);
-    const buttons = answerButtons(attempt.id, q.id, page, answer);
-    for (const row of buttons.inline_keyboard) keyboard.inline_keyboard.push(row);
-    if (i < questions.length - 1) keyboard.row();
-  });
-
   const allAnswered = questions.every((q) => answerMap.has(q.id));
   const hasNext = questions.length === PAGE_SIZE &&
     (page + 1) * PAGE_SIZE < attempt.total_questions;
-  if (hasNext && allAnswered) {
-    keyboard.row().text("➡️ Next 4 questions", `exam_page_${attempt.id}_${page + 1}`);
-  }
-  if (text.length > 3900) {
-    return {
-      text: `${text.slice(0, 3899)}…\n\n<i>Some text was shortened to fit Telegram.</i>`,
-      keyboard,
-      allAnswered,
-      hasNext,
-    };
-  }
-  return { text, keyboard, allAnswered, hasNext };
+  return { questions, answerMap, allAnswered, hasNext };
 }
 
-async function sendPage(ctx, env, attemptId, page, edit = false) {
+async function sendPage(ctx, env, attemptId, page) {
   const attempt = await getAttempt(env, String(ctx.from.id), attemptId);
   if (!attempt) {
     await ctx.reply("This exam attempt is no longer active.");
@@ -217,11 +189,24 @@ async function sendPage(ctx, env, attemptId, page, edit = false) {
     await finishExam(ctx, env, attemptId);
     return;
   }
-  const header = `<b>${esc(attempt.title)}</b>\n📄 Page ${page + 1} • Answered questions are revealed below.\n\n`;
-  if (edit) {
-    await ctx.editMessageText(header + view.text, { parse_mode: "HTML", reply_markup: view.keyboard });
-  } else {
-    await ctx.reply(header + view.text, { parse_mode: "HTML", reply_markup: view.keyboard });
+  await ctx.reply(
+    `<b>${esc(attempt.title)}</b>\n📄 Page ${page + 1} • Choose an answer below each question.`,
+    { parse_mode: "HTML" }
+  );
+  for (let i = 0; i < view.questions.length; i++) {
+    const question = view.questions[i];
+    const answer = view.answerMap.get(question.id);
+    const options = { parse_mode: "HTML" };
+    if (!answer) options.reply_markup = answerButtons(attempt.id, question.id, page);
+    await ctx.reply(
+      renderQuestion(question, answer, page * PAGE_SIZE + i),
+      options
+    );
+  }
+  if (view.allAnswered && view.hasNext) {
+    const keyboard = new InlineKeyboard()
+      .text("➡️ Next 4 questions", `exam_page_${attempt.id}_${page + 1}`);
+    await ctx.reply("Page complete! Continue when you're ready.", { reply_markup: keyboard });
   }
 }
 
@@ -308,15 +293,25 @@ export async function answerExam(ctx, env, attemptId, questionId, selected, page
   await ctx.answerCallbackQuery({
     text: selected === q.correct_option ? "Correct! Answer revealed." : "Answer and explanation revealed.",
   });
+  const answer = await env.DB.prepare(
+    "SELECT * FROM exam_answers WHERE attempt_id = ? AND question_id = ?"
+  ).bind(attemptId, questionId).first();
+  await ctx.editMessageText(
+    renderQuestion(q, answer, Number(q.question_number) - 1),
+    { parse_mode: "HTML", reply_markup: new InlineKeyboard() }
+  );
   const count = await env.DB.prepare(
     "SELECT COUNT(*) AS count FROM exam_answers WHERE attempt_id = ?"
   ).bind(attemptId).first();
   if (Number(count.count) >= attempt.total_questions) {
-    await sendPage(ctx, env, attemptId, page, true);
     await finishExam(ctx, env, attemptId);
-    return;
   }
-  await sendPage(ctx, env, attemptId, page, true);
+  const currentPage = await getPage(env, attempt, page);
+  if (currentPage?.allAnswered && currentPage.hasNext) {
+    const keyboard = new InlineKeyboard()
+      .text("➡️ Next 4 questions", `exam_page_${attemptId}_${page + 1}`);
+    await ctx.reply("Page complete! Continue when you're ready.", { reply_markup: keyboard });
+  }
 }
 
 export async function nextExamPage(ctx, env, attemptId, page) {
@@ -331,7 +326,7 @@ export async function nextExamPage(ctx, env, attemptId, page) {
     return;
   }
   await ctx.answerCallbackQuery();
-  await sendPage(ctx, env, attemptId, page, true);
+  await sendPage(ctx, env, attemptId, page);
 }
 
 async function finishExam(ctx, env, attemptId) {

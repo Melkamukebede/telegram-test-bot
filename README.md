@@ -169,8 +169,9 @@ answer privately one question at a time, and receive a final score.
 
 The `/exams` command now opens a button-based private exam library. Selecting an
 exam creates a resumable attempt with four questions per page. Each question
-keeps its answer and explanation hidden until the student chooses A-D, then
-immediately reveals the student's choice, the correct answer, and explanation.
+is sent as its own message, with A-D choice buttons directly beneath it. The
+answer and explanation stay hidden until the student chooses, then immediately
+reveal the student's choice, the correct answer, and explanation.
 All published exams remain visible; active exams appear with a Resume label.
 The final score is shown after the last question.
 
